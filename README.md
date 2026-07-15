@@ -26,13 +26,8 @@ For each entity kind there's an `EntityConfig` (in `config.py`) describing:
 
 `loader.py` uses that config generically:
 
-1. Read the dump's `id_key` mapping to build one `GameObjectEntry` per
-   `(id, internalName)` pair.
-2. Glob every matching localization file, extract the locale from its
-   filename (the 4th dot-separated segment, e.g. `en-US` in
-   `Terraria.Localization.Content.en-US.Items.json`), and use each file's
-   `{internalName: localizedName}` map to fill in `localizedNames[locale]`
-   on the matching entry.
+1. Read the dump's `id_key` mapping to build one `GameObjectEntry` per `(id, internalName)` pair.
+2. Glob every matching localization file, extract the locale from its filename (the 4th dot-separated segment, e.g. `en-US` in `Terraria.Localization.Content.en-US.Items.json`), and use each file's `{internalName: localizedName}` map to fill in `localizedNames[locale]` on the matching entry.
 
 ## Usage
 
@@ -48,13 +43,11 @@ projectiles = tm.get_projectiles()
 buffs = tm.get_buffs()
 ```
 
-Results are cached (`functools.lru_cache`) after the first call. Call
-`tm.clear_cache()` if you replace the underlying files at runtime and need
-a fresh read.
+Results are cached (`functools.lru_cache`) after the first call. Call `tm.clear_cache()` if you replace the underlying files at runtime and need a fresh read.
 
 ## Adding dumps
 
-1. Drop the wiki dump under `localization/data/` (e.g. `Projectileinfo.data.nameDB.json`) and localization files under `localization/terraria/` (e.g. `Terraria.Localization.Content.en-US.Projectiles.json`, one per locale).
+1. Drop the wiki dump under `localization/data/` (e.g. `Projectileinfo.data.json`) and localization files under `localization/terraria/` (e.g. `Terraria.Localization.Content.en-US.Projectiles.json`, one per locale).
 2. If the naming convention differs from what's already in `config.py`, add/adjust an `EntityConfig` there.
 3. Add a small cached accessor in `loader.py` (mirroring `get_items`) if one doesn't already exist.
 
