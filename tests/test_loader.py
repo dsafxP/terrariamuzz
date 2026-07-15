@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 import terrariamuzz as tm
-from terrariamuzz.config import EntityConfig
+from terrariamuzz.config import ITEM_CONFIG, PROJECTILE_CONFIG, EntityConfig
 from terrariamuzz import loader
 
 
@@ -22,7 +22,8 @@ def test_get_items_loads_real_data():
 
     by_internal_name = {item.internalName: item for item in items}
 
-    # "IronPickaxe" has been item id 1 since very early Terraria versions
+    # "IronPickaxe" has been item id 1 since very early Terraria versions -
+    # a stable spot check that both mappings (dump + localization) worked.
     iron_pickaxe = by_internal_name.get('IronPickaxe')
     assert iron_pickaxe is not None
     assert iron_pickaxe.id == 1
@@ -34,16 +35,63 @@ def test_get_items_loads_real_data():
 
 
 def test_dummy_key_is_skipped_not_raised():
-    # "_dummy" isn't a valid int id - loader must skip it silently
+    # "_dummy" isn't a valid int id - loader must skip it silently, no
+    # matter how large the real dump is.
     items = tm.get_items()
     assert all(item.internalName not in ('none', '_dummy') for item in items)
 
 
-def test_get_projectiles_does_not_raise():
-    # Whether or not projectile dumps have been added yet, this must not
-    # raise, and must always return a tuple (possibly empty).
+def test_get_projectiles_loads_real_data():
+    # Same shape of sanity check as items: don't assert an exact set, just
+    # that a large number of entries loaded and a stable one looks right.
     projectiles = tm.get_projectiles()
-    assert isinstance(projectiles, tuple)
+    assert len(projectiles) > 100
+
+    by_internal_name = {p.internalName: p for p in projectiles}
+
+    chainsaw = by_internal_name.get('AdamantiteChainsaw')
+    assert chainsaw is not None
+    assert chainsaw.localizedNames.get('en-US') == 'Adamantite Chainsaw'
+
+    assert all(isinstance(p.id, int) for p in projectiles)
+    assert all(p.internalName for p in projectiles)
+
+
+def test_projectile_none_placeholder_is_skipped():
+    # The projectile dump's id "0" has internalName "None" - a sentinel for
+    # "no projectile", not a real entry. Must be filtered like the item
+    # dump's "_dummy" key is.
+    projectiles = tm.get_projectiles()
+    assert all(p.internalName != 'None' for p in projectiles)
+    assert all(p.id != 0 for p in projectiles)
+
+
+def test_id_keyed_objects_parser_skips_invalid_entries():
+    # Pure unit test against the projectile-shaped parser directly, so it
+    # doesn't depend on the size/content of the real dump.
+    dump = {
+        '0': {'internalName': 'None'},  # placeholder sentinel
+        '1': {'internalName': 'Valid'},
+        'abc': {'internalName': 'BadId'},  # non-numeric id
+        '2': {'noInternalNameField': True},  # missing internalName
+        '3': 'not a dict',  # malformed entry
+    }
+    entries = loader._entries_from_id_keyed_objects(PROJECTILE_CONFIG, dump)
+    assert set(entries) == {'Valid'}
+    assert entries['Valid'].id == 1
+
+
+def test_id_to_internal_name_map_parser_skips_invalid_entries():
+    # Same idea for the item-shaped parser.
+    dump = {
+        'itemInternalNameFromId': {
+            '_dummy': 'none',  # non-numeric id
+            '1': 'Valid',
+            '2': '',  # empty internalName
+        }
+    }
+    entries = loader._entries_from_id_to_internal_name_map(ITEM_CONFIG, dump)
+    assert set(entries) == {'Valid'}
 
 
 def test_extract_locale_from_filename():

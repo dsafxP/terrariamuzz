@@ -77,32 +77,83 @@ def _load_json_object(path: Path) -> dict | None:
     return data
 
 
-def _load_base_entries(config: EntityConfig) -> dict[str, GameObjectEntry]:
-    """Builds {internalName: GameObjectEntry} from the entity's data dump."""
-    dump = _load_json_object(DATA_DIR / config.data_dump_filename)
-    entries: dict[str, GameObjectEntry] = {}
-    if dump is None:
-        return entries
+# Internal names used by the game/wiki dumps as "no real object here"
+# sentinels - e.g. the item dump's "_dummy" key (filtered separately, since
+# it fails int() conversion) and the projectile dump's id-0 entry, whose
+# internalName is the literal string "None".
+_PLACEHOLDER_INTERNAL_NAMES = {'None'}
 
-    id_to_internal_name = dump.get(config.id_key)
+
+def _make_entry(raw_id: object, internal_name: object) -> GameObjectEntry | None:
+    """Builds a GameObjectEntry from a raw (id, internalName) pair, or
+    returns None if either half is missing/invalid/a placeholder."""
+    if not isinstance(internal_name, str) or not internal_name:
+        return None
+    if internal_name in _PLACEHOLDER_INTERNAL_NAMES:
+        return None
+    try:
+        entry_id = int(raw_id)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        # e.g. the item dump's "_dummy" placeholder key - not a real id.
+        return None
+
+    return GameObjectEntry(id=entry_id, internalName=internal_name)
+
+
+def _entries_from_id_to_internal_name_map(
+    config: EntityConfig, dump: dict
+) -> dict[str, GameObjectEntry]:
+    """Handles dumps shaped like Iteminfo.data.nameDB.json: dump[id_key] is
+    a flat {id: internalName} mapping."""
+    entries: dict[str, GameObjectEntry] = {}
+
+    id_to_internal_name = dump.get(config.id_key) if config.id_key else None
     if not isinstance(id_to_internal_name, dict):
         return entries
 
     for raw_id, internal_name in id_to_internal_name.items():
-        if not isinstance(internal_name, str) or not internal_name:
-            continue
-        try:
-            entry_id = int(raw_id)
-        except (TypeError, ValueError):
-            # e.g. the "_dummy" placeholder key - not a real entry, skip it.
-            continue
-
-        entries[internal_name] = GameObjectEntry(
-            id=entry_id,
-            internalName=internal_name,
-        )
+        entry = _make_entry(raw_id, internal_name)
+        if entry is not None:
+            entries[entry.internalName] = entry
 
     return entries
+
+
+def _entries_from_id_keyed_objects(config: EntityConfig, dump: dict) -> dict[str, GameObjectEntry]:
+    """Handles dumps shaped like Projectileinfo.data.json: the dump's
+    top-level keys *are* the ids, each pointing at a full object of fields,
+    one of which holds the internal name."""
+    entries: dict[str, GameObjectEntry] = {}
+
+    for raw_id, obj in dump.items():
+        if not isinstance(obj, dict):
+            continue
+        internal_name = obj.get(config.dump_internal_name_field)
+        entry = _make_entry(raw_id, internal_name)
+        if entry is not None:
+            entries[entry.internalName] = entry
+
+    return entries
+
+
+_DUMP_PARSERS = {
+    'id_to_internal_name_map': _entries_from_id_to_internal_name_map,
+    'id_keyed_objects': _entries_from_id_keyed_objects,
+}
+
+
+def _load_base_entries(config: EntityConfig) -> dict[str, GameObjectEntry]:
+    """Builds {internalName: GameObjectEntry} from the entity's data dump,
+    dispatching on config.dump_format to support each dump's shape."""
+    dump = _load_json_object(DATA_DIR / config.data_dump_filename)
+    if dump is None:
+        return {}
+
+    parser = _DUMP_PARSERS.get(config.dump_format)
+    if parser is None:
+        return {}
+
+    return parser(config, dump)
 
 
 def _apply_localizations(config: EntityConfig, entries: dict[str, GameObjectEntry]) -> None:
