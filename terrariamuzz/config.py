@@ -78,3 +78,17 @@ PROJECTILE_CONFIG = EntityConfig(
     dump_format='id_keyed_objects',
     dump_internal_name_field='internalName',
 )
+
+# GetBuffInfo.json is produced by scripts/wiki_buff_dump_converter.py from
+# the wiki's DPL buff dump - see that script for the source format. Its
+# shape mirrors the projectile dump (top-level keys are ids, each value is
+# an object of fields), except the internal-name field is called "iname"
+# rather than "internalName".
+BUFF_CONFIG = EntityConfig(
+    name='buff',
+    data_dump_filename='GetBuffInfo.json',
+    localization_glob='Terraria.Localization.Content.*.Game.json',
+    localization_top_key='BuffName',
+    dump_format='id_keyed_objects',
+    dump_internal_name_field='iname',
+)

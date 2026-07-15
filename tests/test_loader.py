@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 import terrariamuzz as tm
-from terrariamuzz.config import ITEM_CONFIG, PROJECTILE_CONFIG, EntityConfig
+from terrariamuzz.config import BUFF_CONFIG, ITEM_CONFIG, PROJECTILE_CONFIG, EntityConfig
 from terrariamuzz import loader
 
 
@@ -94,6 +94,36 @@ def test_id_to_internal_name_map_parser_skips_invalid_entries():
     assert set(entries) == {'Valid'}
 
 
+def test_get_buffs_loads_real_data():
+    # Same shape of sanity check as items/projectiles - don't assert an
+    # exact set, just that a large number of entries loaded and a stable
+    # one looks right.
+    buffs = tm.get_buffs()
+    assert len(buffs) > 50
+
+    by_internal_name = {b.internalName: b for b in buffs}
+
+    regeneration = by_internal_name.get('Regeneration')
+    assert regeneration is not None
+    assert regeneration.localizedNames.get('en-US') == 'Regeneration'
+
+    assert all(isinstance(b.id, int) for b in buffs)
+    assert all(b.internalName for b in buffs)
+
+
+def test_buff_parser_reads_iname_field():
+    # Buffs use "iname" rather than "internalName" as their dump field -
+    # confirm the id_keyed_objects parser honors dump_internal_name_field
+    # per config rather than hardcoding a field name.
+    dump = {
+        '1': {'iname': 'ObsidianSkin', 'ename': 'Obsidian Skin', 'type': 'buff'},
+        '2': {'ename': 'Missing Iname'},  # no "iname" field -> skipped
+    }
+    entries = loader._entries_from_id_keyed_objects(BUFF_CONFIG, dump)
+    assert set(entries) == {'ObsidianSkin'}
+    assert entries['ObsidianSkin'].id == 1
+
+
 def test_extract_locale_from_filename():
     assert (
         tm.extract_locale_from_filename('Terraria.Localization.Content.en-US.Items.json') == 'en-US'
@@ -111,6 +141,8 @@ def test_missing_data_dump_returns_empty_not_raises(tmp_path, monkeypatch):
     monkeypatch.setattr(loader, 'TERRARIA_DIR', tmp_path)
     tm.clear_cache()
     assert tm.get_items() == ()
+    assert tm.get_projectiles() == ()
+    assert tm.get_buffs() == ()
 
 
 def test_malformed_json_returns_none_not_raises(tmp_path):

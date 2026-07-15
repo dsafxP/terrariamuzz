@@ -28,7 +28,7 @@ from pathlib import Path
 
 import msgspec
 
-from terrariamuzz.config import ITEM_CONFIG, PROJECTILE_CONFIG, EntityConfig
+from terrariamuzz.config import BUFF_CONFIG, ITEM_CONFIG, PROJECTILE_CONFIG, EntityConfig
 from terrariamuzz.models import GameObjectEntry
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -206,8 +206,18 @@ def get_projectiles() -> tuple[GameObjectEntry, ...]:
     return _build_entries(PROJECTILE_CONFIG)
 
 
+@lru_cache(maxsize=None)
+def get_buffs() -> tuple[GameObjectEntry, ...]:
+    """Returns the cached array of every buff/debuff, with id, internalName
+    (the wiki dump's "iname" field), and whatever localized names could be
+    gathered."""
+    return _build_entries(BUFF_CONFIG)
+
+
 def clear_cache() -> None:
-    """Clears cached results of get_items() / get_projectiles(). Mainly
-    useful for tests or when localization files change at runtime."""
+    """Clears cached results of get_items() / get_projectiles() /
+    get_buffs(). Mainly useful for tests or when localization files change
+    at runtime."""
     get_items.cache_clear()
     get_projectiles.cache_clear()
+    get_buffs.cache_clear()
