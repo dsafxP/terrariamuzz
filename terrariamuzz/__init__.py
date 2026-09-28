@@ -3,9 +3,10 @@
 from terrariamuzz.config import BUFF_CONFIG, ITEM_CONFIG, PROJECTILE_CONFIG, EntityConfig
 from terrariamuzz.loader import (
     clear_cache,
-    extract_locale_from_filename,
+    extract_language_from_filename,
     get_buffs,
     get_items,
+    get_languages,
     get_projectiles,
 )
 from terrariamuzz.models import GameObjectEntry
@@ -21,6 +22,7 @@ __all__ = [
     'get_items',
     'get_projectiles',
     'get_buffs',
+    'get_languages',
     'clear_cache',
-    'extract_locale_from_filename',
+    'extract_language_from_filename',
 ]

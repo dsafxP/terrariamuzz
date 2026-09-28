@@ -1,24 +1,24 @@
 """
 Loading and parsing logic for terrariamuzz.
 
-Directory layout expected (relative to this package):
+Data layout (relative to this package):
 
     localization/
-        data/       -> wiki-database dumps (id <-> internalName <-> name)
-        terraria/   -> localization artifacts extracted from the game itself
+        db-<language>.json -> combined wiki dump: every localization category
+                              of one language, plus the shared id tables
 
-For each configured entity kind (see config.py) we:
+Each such file is `{category: {internalName: localizedName}}` plus an "ids"
+section of `{entity kind: {internalName: id}}` tables - e.g. `ItemName` and the
+`item` id table describe the same objects from two angles. Files are produced
+by `scripts/fetch_wiki_dumps.py`.
 
-    1. Read the data dump and pull out its {id: internalName} mapping,
-       giving us one GameObjectEntry per known id/internalName pair.
-    2. Glob every matching localization artifact under localization/terraria
-       (one file per locale), extract the locale from the filename, and use
-       it to populate each entry's localizedNames dict via internalName
-       lookups.
+For each configured entity kind (see config.py) we walk every language dump
+and build one GameObjectEntry per internal name any language names: the id comes
+from the kind's id table, the localized names from each language's category.
 
-Nothing here raises on missing/malformed data - if a file, key, or entry
-can't be found, we simply skip it (or return None), leaving whatever data we
-*could* gather intact.
+Nothing here raises on missing/malformed data - if a file, key, or entry can't
+be found, we simply skip it (or return None), leaving whatever data we *could*
+gather intact.
 """
 
 from __future__ import annotations
@@ -33,32 +33,31 @@ from terrariamuzz.models import GameObjectEntry
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 LOCALIZATION_DIR = PACKAGE_DIR / 'localization'
-DATA_DIR = LOCALIZATION_DIR / 'data'
-TERRARIA_DIR = LOCALIZATION_DIR / 'terraria'
+
+# Combined dumps are named after the wiki's language codes, e.g. "db-en.json".
+DUMP_GLOB = 'db-*.json'
+DUMP_PREFIX = 'db-'
+
+# Key of the id tables inside a combined dump.
+IDS_KEY = 'ids'
 
 
-def extract_locale_from_filename(filename: str) -> str | None:
-    """Extracts the locale code from a Terraria localization filename.
+def extract_language_from_filename(filename: str) -> str | None:
+    """Extracts the language code from a combined dump filename.
 
-    Files are named like:
-        Terraria.Localization.Content.en-US.Items.json
-        Terraria.Localization.Content.de-DE.Projectiles.json
+    Files are named after the wiki pages they come from:
+        db-en.json -> "en"
+        db-ru.json -> "ru"
 
-    Splitting on "." gives:
-        ["Terraria", "Localization", "Content", "<locale>", "<Category>", "json"]
-
-    So the locale is always the 4th dot-separated key (index 3). Returns
-    None (instead of raising) if the filename doesn't match this shape.
+    Everything between the "db-" prefix and the extension is the language, so
+    hyphenated codes survive intact. Returns None (instead of raising) if the
+    filename doesn't match that shape.
     """
-    parts = filename.split('.')
-    if len(parts) < 5:
+    stem, dot, extension = filename.rpartition('.')
+    if not dot or extension.lower() != 'json' or not stem.startswith(DUMP_PREFIX):
         return None
 
-    locale = parts[3]
-    if not locale:
-        return None
-
-    return locale
+    return stem[len(DUMP_PREFIX) :] or None
 
 
 def _load_json_object(path: Path) -> dict | None:
@@ -77,119 +76,105 @@ def _load_json_object(path: Path) -> dict | None:
     return data
 
 
-# Internal names used by the game/wiki dumps as "no real object here"
-# sentinels - e.g. the item dump's "_dummy" key (filtered separately, since
-# it fails int() conversion) and the projectile dump's id-0 entry, whose
-# internalName is the literal string "None".
-_PLACEHOLDER_INTERNAL_NAMES = {'None'}
+@lru_cache(maxsize=None)
+def _language_dumps() -> tuple[tuple[str, dict], ...]:
+    """Every combined dump under localization/, as (language, dump) pairs,
+    ordered by language so results are deterministic.
 
+    Both halves of a pair are required to make sense of the file, so a dump
+    with no language in its name, or one that fails to parse, is skipped.
+    """
+    if not LOCALIZATION_DIR.is_dir():
+        return ()
 
-def _make_entry(raw_id: object, internal_name: object) -> GameObjectEntry | None:
-    """Builds a GameObjectEntry from a raw (id, internalName) pair, or
-    returns None if either half is missing/invalid/a placeholder."""
-    if not isinstance(internal_name, str) or not internal_name:
-        return None
-    if internal_name in _PLACEHOLDER_INTERNAL_NAMES:
-        return None
-    try:
-        entry_id = int(raw_id)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        # e.g. the item dump's "_dummy" placeholder key - not a real id.
-        return None
-
-    return GameObjectEntry(id=entry_id, internalName=internal_name)
-
-
-def _entries_from_id_to_internal_name_map(
-    config: EntityConfig, dump: dict
-) -> dict[str, GameObjectEntry]:
-    """Handles dumps shaped like Iteminfo.data.nameDB.json: dump[id_key] is
-    a flat {id: internalName} mapping."""
-    entries: dict[str, GameObjectEntry] = {}
-
-    id_to_internal_name = dump.get(config.id_key) if config.id_key else None
-    if not isinstance(id_to_internal_name, dict):
-        return entries
-
-    for raw_id, internal_name in id_to_internal_name.items():
-        entry = _make_entry(raw_id, internal_name)
-        if entry is not None:
-            entries[entry.internalName] = entry
-
-    return entries
-
-
-def _entries_from_id_keyed_objects(config: EntityConfig, dump: dict) -> dict[str, GameObjectEntry]:
-    """Handles dumps shaped like Projectileinfo.data.json: the dump's
-    top-level keys *are* the ids, each pointing at a full object of fields,
-    one of which holds the internal name."""
-    entries: dict[str, GameObjectEntry] = {}
-
-    for raw_id, obj in dump.items():
-        if not isinstance(obj, dict):
+    dumps: list[tuple[str, dict]] = []
+    for path in sorted(LOCALIZATION_DIR.glob(DUMP_GLOB)):
+        language = extract_language_from_filename(path.name)
+        dump = _load_json_object(path)
+        if language is None or dump is None:
             continue
-        internal_name = obj.get(config.dump_internal_name_field)
-        entry = _make_entry(raw_id, internal_name)
-        if entry is not None:
-            entries[entry.internalName] = entry
+        dumps.append((language, dump))
 
-    return entries
+    return tuple(dumps)
 
 
-_DUMP_PARSERS = {
-    'id_to_internal_name_map': _entries_from_id_to_internal_name_map,
-    'id_keyed_objects': _entries_from_id_keyed_objects,
-}
+def get_languages() -> tuple[str, ...]:
+    """Returns the languages a combined dump is available for, e.g.
+    ("en", "ru") - the keys of every entry's `localizedNames`."""
+    return tuple(language for language, _ in _language_dumps())
 
 
-def _load_base_entries(config: EntityConfig) -> dict[str, GameObjectEntry]:
-    """Builds {internalName: GameObjectEntry} from the entity's data dump,
-    dispatching on config.dump_format to support each dump's shape."""
-    dump = _load_json_object(DATA_DIR / config.data_dump_filename)
-    if dump is None:
+def _ids_table(dump: dict, config: EntityConfig) -> dict[str, int]:
+    """Pulls an entity kind's `{internalName: id}` table out of a dump,
+    skipping ids that aren't usable numbers."""
+    ids = dump.get(IDS_KEY)
+    if not isinstance(ids, dict):
         return {}
 
-    parser = _DUMP_PARSERS.get(config.dump_format)
-    if parser is None:
+    table = ids.get(config.name)
+    if not isinstance(table, dict):
         return {}
 
-    return parser(config, dump)
+    return {
+        internal_name: entry_id
+        for internal_name, entry_id in table.items()
+        if isinstance(internal_name, str)
+        and internal_name
+        and isinstance(entry_id, int)
+        and not isinstance(entry_id, bool)
+    }
 
 
-def _apply_localizations(config: EntityConfig, entries: dict[str, GameObjectEntry]) -> None:
-    """Fills in entries[*].localizedNames in place from every matching
-    localization artifact found under localization/terraria."""
-    if not TERRARIA_DIR.is_dir():
-        return
+def _name_table(dump: dict, config: EntityConfig) -> dict[str, str]:
+    """Pulls an entity kind's `{internalName: localizedName}` map out of a
+    dump, skipping names that aren't usable non-empty strings."""
+    names = dump.get(config.localization_top_key)
+    if not isinstance(names, dict):
+        return {}
 
-    for localization_path in sorted(TERRARIA_DIR.glob(config.localization_glob)):
-        locale = extract_locale_from_filename(localization_path.name)
-        if locale is None:
-            continue
-
-        content = _load_json_object(localization_path)
-        if content is None:
-            continue
-
-        name_map = content.get(config.localization_top_key)
-        if not isinstance(name_map, dict):
-            continue
-
-        for internal_name, localized_name in name_map.items():
-            if not isinstance(localized_name, str):
-                continue
-            entry = entries.get(internal_name)
-            if entry is None:
-                # Data dump doesn't know about this internalName - nothing
-                # to attach the localization to. Skip rather than raise.
-                continue
-            entry.localizedNames[locale] = localized_name
+    return {
+        internal_name: localized_name
+        for internal_name, localized_name in names.items()
+        if isinstance(internal_name, str)
+        and internal_name
+        and isinstance(localized_name, str)
+        and localized_name
+    }
 
 
 def _build_entries(config: EntityConfig) -> tuple[GameObjectEntry, ...]:
-    entries = _load_base_entries(config)
-    _apply_localizations(config, entries)
-    return tuple(entries.values())
+    """Builds one entry per internal name any language names for this kind.
+
+    Ids are language independent, so they're collected from every dump up
+    front; a name missing from one dump's id table can still get its id from
+    another's.
+    """
+    dumps = _language_dumps()
+
+    ids: dict[str, int] = {}
+    for _, dump in dumps:
+        for internal_name, entry_id in _ids_table(dump, config).items():
+            ids.setdefault(internal_name, entry_id)
+
+    entries: dict[str, GameObjectEntry] = {}
+    for language, dump in dumps:
+        for internal_name, localized_name in _name_table(dump, config).items():
+            entry = entries.get(internal_name)
+            if entry is None:
+                entry = GameObjectEntry(id=ids.get(internal_name), internalName=internal_name)
+                entries[internal_name] = entry
+            entry.localizedNames[language] = localized_name
+
+    # Entries with an id sort by it, ascending; the rest (a name some dump
+    # knows but never gave an id to) go last, alphabetically, since they have
+    # no place in the id order. Still worth exposing: it's a name people can
+    # search for.
+    return tuple(
+        sorted(
+            entries.values(),
+            key=lambda entry: (entry.id is None, entry.id, entry.internalName),
+        )
+    )
 
 
 @lru_cache(maxsize=None)
@@ -208,9 +193,8 @@ def get_projectiles() -> tuple[GameObjectEntry, ...]:
 
 @lru_cache(maxsize=None)
 def get_buffs() -> tuple[GameObjectEntry, ...]:
-    """Returns the cached array of every buff/debuff, with id, internalName
-    (the wiki dump's "iname" field), and whatever localized names could be
-    gathered."""
+    """Returns the cached array of every buff/debuff, with id, internalName,
+    and whatever localized names could be gathered."""
     return _build_entries(BUFF_CONFIG)
 
 
@@ -221,3 +205,4 @@ def clear_cache() -> None:
     get_items.cache_clear()
     get_projectiles.cache_clear()
     get_buffs.cache_clear()
+    _language_dumps.cache_clear()
