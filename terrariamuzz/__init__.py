@@ -11,7 +11,7 @@ from terrariamuzz.loader import (
 )
 from terrariamuzz.models import GameObjectEntry
 
-__version__ = '0.1.0.1456'
+__version__ = '0.1.0.1458'
 
 __all__ = [
     'GameObjectEntry',
